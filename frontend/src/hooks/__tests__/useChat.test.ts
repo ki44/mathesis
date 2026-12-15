@@ -132,3 +132,22 @@ describe('sendMessage – SSE streaming', () => {
     ])
   })
 })
+
+describe('stopStreaming', () => {
+  it('aborts the active stream without appending a network error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      }),
+    ))
+
+    const { result } = renderHook(() => useChat())
+    let sendPromise!: Promise<void>
+    act(() => { sendPromise = result.current.sendMessage('hello') })
+    act(() => { result.current.stopStreaming() })
+    await act(async () => { await sendPromise })
+
+    expect(useChatStore.getState().isStreaming).toBe(false)
+    expect(useChatStore.getState().conversations[0].messages).toHaveLength(1)
+  })
+})

@@ -9,7 +9,7 @@ async def _noop_stream(prompt, chat_history=None):
     if chat_history is not None:
         chat_history.append({"role": "user", "content": prompt})
     if False:  # makes this an async generator without any yields
-        yield  # noqa: unreachable
+        yield
 
 
 async def test_chat_stream_no_variant_override(client):

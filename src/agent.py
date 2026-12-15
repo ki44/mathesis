@@ -3,14 +3,12 @@ import json
 from collections.abc import AsyncGenerator
 
 import litellm
-from dotenv import load_dotenv
 from litellm import Message, ModelResponse, acompletion
 
 from agent_tools.storage.db_tools import list_course_files, propose_course_update, read_course
 from agent_tools.tools_utils import ToolFunction
 from config import ModelConfiguration
 
-load_dotenv()
 # litellm._logging._turn_on_debug()
 
 
@@ -79,7 +77,6 @@ class Agent:
                 **config,
                 messages=chat_history,
                 **self._tool_kwargs(allow_tools=_ < self.config.max_iterations),
-                reasoning_effort="low",
             )
             chat_history.append(message.model_dump(exclude_none=True))
 
@@ -109,6 +106,8 @@ class Agent:
                 )
                 async for chunk in response:  # type: ignore[union-attr]
                     collected_chunks.append(chunk)
+                    if not chunk.choices:
+                        continue
                     delta = chunk.choices[0].delta
                     if delta.content:
                         yield _sse("delta", {"text": delta.content})
@@ -116,7 +115,11 @@ class Agent:
                 yield _sse("error", {"message": str(e)})
                 return
 
+            if not collected_chunks:
+                break
             full_response = litellm.stream_chunk_builder(collected_chunks, messages=chat_history)
+            if full_response is None or not full_response.choices:
+                break
             message = full_response.choices[0].message  # type: ignore[union-attr]
             chat_history.append(message.model_dump(exclude_none=True))
 

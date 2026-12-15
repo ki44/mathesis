@@ -56,7 +56,8 @@ frontend/src/
 - **Monaco hunk race condition**: `onDidUpdateDiff` can fire before Monaco has computed diffs. A 300 ms timeout fallback exists in [FileView.tsx](../frontend/src/components/FileView.tsx) — do not remove it.
 - **Hunk merge ordering**: `computeMergedContent()` must iterate hunks in **descending** line-number order to avoid index drift when splicing. Keep this invariant.
 - **Folder prefix matching**: never use `LIKE prefix%` on paths (`_` and `%` are wildcards). Use `substr(col, 1, len) = prefix` as in `delete_folder` / `rename_folder`.
-- **Path validation**: names taken from users or the LLM must go through `CoursePath`.
+- **Path validation**: names taken from users or the LLM must go through `CoursePath` / `validate_path`. Any endpoint creating or moving a file/folder must call `ensure_parent_folders(db, path)` so no virtual folder lacks a row in `folders`.
+- **New-file proposals**: `propose_course_update` only writes to `proposals` (never pre-inserts an empty row in `course_files`); `apply_changes` upserts `course_files` on acceptance.
 - **Agent tool loop**: tool errors are returned to the LLM as a `tool` message (`Agent._run_tool_call`), never raised — a `tool_call` without its reply makes the stored conversation unusable.
 
 ## Coding style

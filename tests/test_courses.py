@@ -110,3 +110,40 @@ async def test_rename_folder_into_itself_is_rejected(client):
     await insert_folders("a")
     r = await client.post("/api/folder-ops/rename", json={"old_path": "a", "new_path": "a/b"})
     assert r.status_code == 422
+
+
+async def test_create_course_ensures_parent_folders(client):
+    r = await client.post("/api/courses", json={"filename": "math/linear/intro.md", "content": "# Hi"})
+    assert r.status_code == 201
+    folders = [f["path"] for f in (await client.get("/api/folders")).json()]
+    assert "math" in folders and "math/linear" in folders
+
+
+async def test_new_file_proposal_only_written_on_apply(client):
+    await propose_course_update(
+        filename="calc/limits.md",
+        edits=[Edit(old_str="", new_str="# Limits")],
+        description="New file",
+    )
+    assert (await client.get("/api/courses")).json() == []
+    assert (await client.get("/api/proposals/calc/limits.md")).status_code == 200
+
+    # Rejecting leaves no ghost file
+    assert (await client.delete("/api/proposals/calc/limits.md")).status_code == 204
+    assert (await client.get("/api/courses")).json() == []
+
+    # Accepting creates both the file and its parent folder
+    await propose_course_update(
+        filename="calc/limits.md",
+        edits=[Edit(old_str="", new_str="# Limits")],
+        description="New file",
+    )
+    applied = await client.post("/api/courses/calc/limits.md", json={"content": "# Limits"})
+    assert applied.status_code == 200
+    assert (await client.get("/api/proposals/calc/limits.md")).status_code == 404
+    assert [f["path"] for f in (await client.get("/api/folders")).json()] == ["calc"]
+
+
+async def test_conversation_request_validation(client):
+    assert (await client.post("/api/conversations/c1/fork", json={"message_index": -1})).status_code == 422
+    assert (await client.patch("/api/conversations/c1", json={"title": ""})).status_code == 422

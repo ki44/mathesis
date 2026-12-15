@@ -6,6 +6,7 @@ import pytest
 
 import agent as agent_module
 from agent import Agent
+from agent_tools.storage.db_tools import propose_course_update
 from agent_tools.tools_utils import tool
 
 
@@ -77,3 +78,43 @@ async def test_stream_answers_after_tool_error_and_disables_tools_on_last_iterat
     assert events[-1].startswith("event: done")
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
     assert history[-1]["content"] == "final"
+
+
+async def test_run_tool_call_coerces_pydantic_args_for_propose_course_update(client):
+    """JSON tool arguments (list[dict] edits) are coerced into list[Edit] by @tool."""
+    args = json.dumps(
+        {
+            "filename": "alg/new.md",
+            "edits": [{"old_str": "", "new_str": "# Algebra"}],
+            "description": "Create algebra note",
+        }
+    )
+    result = await Agent(tools=[propose_course_update])._run_tool_call(_tool_call("propose_course_update", args))
+    assert "Proposal stored" in json.loads(result["content"])
+    assert (await client.get("/api/proposals/alg/new.md")).json()["proposed_content"] == "# Algebra"
+    assert (await client.get("/api/courses")).json() == []
+
+
+async def test_stream_ignores_empty_choice_chunks():
+    agent = Agent()
+
+    async def fake_acompletion(**kwargs):
+        async def chunks():
+            yield SimpleNamespace(choices=[])
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))])
+
+        return chunks()
+
+    history: list = []
+    with (
+        patch.object(agent_module, "acompletion", fake_acompletion),
+        patch.object(
+            agent_module.litellm,
+            "stream_chunk_builder",
+            lambda *a, **k: SimpleNamespace(choices=[SimpleNamespace(message=_message(content="ok"))]),
+        ),
+    ):
+        events = [e async for e in agent.stream("hi", history)]
+
+    assert any('"ok"' in e for e in events)
+    assert events[-1].startswith("event: done")

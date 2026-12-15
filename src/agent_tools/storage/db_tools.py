@@ -57,15 +57,6 @@ async def propose_course_update(filename: str, edits: list[Edit], description: s
     except ValueError as e:
         return f"Error: {e}"
     async with get_db() as db:
-        # Ensure the course file entry exists (with empty content if new)
-        await db.execute(
-            """
-            INSERT INTO course_files (filename, content)
-            VALUES (?, '')
-            ON CONFLICT(filename) DO NOTHING
-            """,
-            (filename,),
-        )
         cursor = await db.execute("SELECT content FROM course_files WHERE filename = ?", (filename,))
         row = await cursor.fetchone()
         current_content = row["content"] if row else ""
@@ -75,7 +66,7 @@ async def propose_course_update(filename: str, edits: list[Edit], description: s
         except ValueError as e:
             return f"Error applying edits: {e}"
 
-        # Upsert the proposal
+        # Upsert the proposal (new files are only written to course_files when accepted)
         await db.execute(
             """
             INSERT INTO proposals (filename, proposed_content, description)

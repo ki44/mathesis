@@ -5,12 +5,16 @@ from pydantic import BaseModel
 
 
 class ToolFunction:
-    def __init__(self, func: Callable, schema: dict[str, Any]):
+    def __init__(self, func: Callable, schema: dict[str, Any], parameters: type[BaseModel] | None = None):
         self.schema = schema
         self._func = func
+        self._parameters = parameters
         functools.update_wrapper(self, func)
 
     def __call__(self, *args, **kwargs):
+        if self._parameters is not None and not args:
+            validated = self._parameters.model_validate(kwargs)
+            kwargs = {name: getattr(validated, name) for name in type(validated).model_fields}
         return self._func(*args, **kwargs)
 
 
@@ -28,7 +32,7 @@ def tool(description: str, parameters: type[BaseModel] | None = None):
                 "parameters": cleaned_schema,
             },
         }
-        return ToolFunction(func, schema)
+        return ToolFunction(func, schema, parameters)
 
     return decorator
 

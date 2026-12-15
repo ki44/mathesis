@@ -73,11 +73,11 @@ class CopyFileRequest(BaseModel):
 
 
 class ConversationUpdateRequest(BaseModel):
-    title: str
+    title: str = Field(..., min_length=1)
 
 
 class ForkRequest(BaseModel):
-    message_index: int = Field(..., description="0-based index of the display message to fork from (inclusive)")
+    message_index: int = Field(..., ge=0, description="0-based index of the display message to fork from (inclusive)")
 
 
 class CreateFileRequest(BaseModel):

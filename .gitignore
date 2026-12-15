@@ -33,6 +33,7 @@ Thumbs.db
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 
 # Cours (contenu généré — à ignorer ou non selon préférence)
 # cours/

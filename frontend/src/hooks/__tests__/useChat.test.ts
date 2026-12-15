@@ -85,3 +85,16 @@ describe('sendMessage – variant_override', () => {
     expect(body.variant_override).toEqual([{ role: 'assistant', content: 'Answer 1' }])
   })
 })
+
+describe('sendMessage – HTTP errors', () => {
+  it('shows an error in the assistant message and stops streaming when the server fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('boom', { status: 500 })))
+
+    const { result } = renderHook(() => useChat())
+    await act(async () => { await result.current.sendMessage('hello') })
+
+    const messages = useChatStore.getState().conversations[0].messages
+    expect(messages[messages.length - 1].content).toContain('HTTP 500')
+    expect(useChatStore.getState().isStreaming).toBe(false)
+  })
+})

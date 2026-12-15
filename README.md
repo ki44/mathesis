@@ -44,6 +44,7 @@ source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
+# (optional) to run the tests: pip install -r requirements-dev.txt
 ```
 
 ### 3. Frontend

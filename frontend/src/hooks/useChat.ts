@@ -27,7 +27,9 @@ export function useChat() {
           body: JSON.stringify({ message: text, conversation_id: convId, rerun, variant_override: variantOverride }),
         })
 
-        const reader = res.body!.getReader()
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
+
+        const reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
 
@@ -49,7 +51,12 @@ export function useChat() {
             }
             if (!event || !data) continue
 
-            const payload = JSON.parse(data) as Record<string, string>
+            let payload: Record<string, string>
+            try {
+              payload = JSON.parse(data) as Record<string, string>
+            } catch {
+              continue
+            }
 
             if (event === 'delta') {
               if (needNewAsst) {

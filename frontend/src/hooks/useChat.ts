@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useChatStore } from '../store/chatStore'
 import { useCourseStore } from '../store/courseStore'
 
@@ -14,9 +14,21 @@ export function useChat() {
   const fetchProposals = useCourseStore((s) => s.fetchProposals)
   const fetchFiles = useCourseStore((s) => s.fetchFiles)
   const fetchFolders = useCourseStore((s) => s.fetchFolders)
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => { abortRef.current?.abort() }, [])
+
+  const stopStreaming = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [])
 
   const stream = useCallback(
     async (text: string, convId: string, rerun: boolean, variantOverride: Array<{ role: string; content: string }> | null = null) => {
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+
       let asstId: string | null = null
       const ensureAsst = () => {
         if (!asstId) asstId = addMessage(convId, { role: 'assistant', content: '' })
@@ -29,6 +41,7 @@ export function useChat() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: text, conversation_id: convId, rerun, variant_override: variantOverride }),
+          signal: controller.signal,
         })
 
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
@@ -75,8 +88,11 @@ export function useChat() {
           if (done) break
         }
       } catch (err) {
-        appendDelta(convId, ensureAsst(), `\n\n⚠ Network error: ${String(err)}`)
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          appendDelta(convId, ensureAsst(), `\n\n⚠ Network error: ${String(err)}`)
+        }
       } finally {
+        if (abortRef.current === controller) abortRef.current = null
         setIsStreaming(false)
       }
     },
@@ -117,6 +133,6 @@ export function useChat() {
     }
   }, [activeConversationId, startRerun, finalizeRerun, stream])
 
-  return { sendMessage, rerunLastMessage }
+  return { sendMessage, rerunLastMessage, stopStreaming }
 }
 

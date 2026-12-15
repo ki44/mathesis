@@ -24,7 +24,7 @@ export function ChatPanel() {
   const forkConversation = useChatStore((s) => s.forkConversation)
   const navigateVariant = useChatStore((s) => s.navigateVariant)
   const isStreaming = useChatStore((s) => s.isStreaming)
-  const { sendMessage, rerunLastMessage } = useChat()
+  const { sendMessage, rerunLastMessage, stopStreaming } = useChat()
 
   const [input, setInput] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -38,8 +38,8 @@ export function ChatPanel() {
   useContextMenuClose(closeAllMenus)
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    bottomRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' })
+  }, [messages, isStreaming])
 
   useEffect(() => {
     if (renamingConvId) convRenameInputRef.current?.focus()
@@ -229,23 +229,42 @@ export function ChatPanel() {
             }}
           />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <button
-              onClick={handleSend}
-              disabled={isStreaming || !input.trim()}
-              style={{
-                background: isStreaming || !input.trim() ? 'var(--bg-3)' : '#0e639c',
-                border: 'none',
-                borderRadius: 6,
-                color: '#fff',
-                padding: '0 14px',
-                cursor: isStreaming || !input.trim() ? 'not-allowed' : 'pointer',
-                fontSize: 13,
-                fontWeight: 600,
-                transition: 'background 0.15s',
-              }}
-            >
-              ↑
-            </button>
+            {isStreaming ? (
+              <button
+                onClick={stopStreaming}
+                title="Stop streaming"
+                style={{
+                  background: '#dc2626',
+                  border: 'none',
+                  borderRadius: 6,
+                  color: '#fff',
+                  padding: '0 14px',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: 600,
+                }}
+              >
+                ■
+              </button>
+            ) : (
+              <button
+                onClick={handleSend}
+                disabled={!input.trim()}
+                style={{
+                  background: !input.trim() ? 'var(--bg-3)' : '#0e639c',
+                  border: 'none',
+                  borderRadius: 6,
+                  color: '#fff',
+                  padding: '0 14px',
+                  cursor: !input.trim() ? 'not-allowed' : 'pointer',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  transition: 'background 0.15s',
+                }}
+              >
+                ↑
+              </button>
+            )}
             <button
               onClick={rerunLastMessage}
               disabled={!canRerun}

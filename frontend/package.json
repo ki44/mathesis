@@ -12,7 +12,7 @@
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",
     "jszip": "^3.10.1",
-    "katex": "^0.17.0",
+    "katex": "^0.19.1",
     "monaco-editor": "^0.52.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -20,6 +20,9 @@
     "rehype-katex": "^7.0.1",
     "remark-math": "^6.0.0",
     "zustand": "^5.0.4"
+  },
+  "overrides": {
+    "katex": "^0.19.1"
   },
   "devDependencies": {
     "@testing-library/react": "^16.0.0",

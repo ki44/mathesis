@@ -6,14 +6,14 @@ from pathlib import Path
 from typing import Any
 
 import aiosqlite
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from agent import Agent
-from agent_tools.storage.db import get_db, init_db
+from agent_tools.storage.db import ensure_parent_folders, get_db, init_db
 from agent_tools.storage.db_tools import list_course_files, propose_course_update, read_course
+from agent_tools.storage.schemas import validate_path
 from schemas.schemas import (
     ApplyChangesRequest,
     ChatRequest,
@@ -32,8 +32,6 @@ from schemas.schemas import (
 )
 from utils.messages import find_history_slice_end, to_display_messages
 from utils.prompts import load_prompt
-
-load_dotenv()
 
 
 @asynccontextmanager
@@ -239,12 +237,13 @@ async def create_course(body: CreateFileRequest, db: aiosqlite.Connection = Depe
     cursor = await db.execute("SELECT 1 FROM course_files WHERE filename = ?", (body.filename,))
     if await cursor.fetchone():
         raise HTTPException(status_code=409, detail="File already exists")
+    await ensure_parent_folders(db, body.filename)
     await db.execute("INSERT INTO course_files (filename, content) VALUES (?, ?)", (body.filename, body.content))
     await db.commit()
     cursor2 = await db.execute(
         "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (body.filename,)
     )
-    return CourseFile.model_validate(dict(await cursor2.fetchone()))
+    return CourseFile.model_validate(dict(await cursor2.fetchone()))  # type: ignore[arg-type]
 
 
 @app.get("/api/courses/{filename:path}", response_model=CourseFile)
@@ -260,10 +259,34 @@ async def get_course(filename: str, db: aiosqlite.Connection = Depends(get_db_se
 
 @app.post("/api/courses/{filename:path}", response_model=CourseFile)
 async def apply_changes(filename: str, body: ApplyChangesRequest, db: aiosqlite.Connection = Depends(get_db_session)):
-    updated = await _save_course(db, filename, body.content)
+    try:
+        validate_path(filename)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    exists = await (
+        await db.execute(
+            "SELECT 1 FROM course_files WHERE filename = ? "
+            "UNION ALL SELECT 1 FROM proposals WHERE filename = ? LIMIT 1",
+            (filename, filename),
+        )
+    ).fetchone()
+    if not exists:
+        raise HTTPException(status_code=404, detail="Course file not found")
+    await ensure_parent_folders(db, filename)
+    await db.execute(
+        """
+        INSERT INTO course_files (filename, content)
+        VALUES (?, ?)
+        ON CONFLICT(filename) DO UPDATE SET
+            content    = excluded.content,
+            updated_at = datetime('now')
+        """,
+        (filename, body.content),
+    )
     await db.execute("DELETE FROM proposals WHERE filename = ?", (filename,))
     await db.commit()
-    return updated
+    cursor = await db.execute("SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (filename,))
+    return CourseFile.model_validate(dict(await cursor.fetchone()))  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +352,7 @@ async def rename_file(body: RenameFileRequest, db: aiosqlite.Connection = Depend
     cursor = await db.execute("SELECT 1 FROM course_files WHERE filename = ?", (body.new_filename,))
     if await cursor.fetchone():
         raise HTTPException(status_code=409, detail="A file with that name already exists")
+    await ensure_parent_folders(db, body.new_filename)
     await db.execute("INSERT INTO course_files (filename, content) VALUES (?, ?)", (body.new_filename, row["content"]))
     await db.execute("DELETE FROM course_files WHERE filename = ?", (body.old_filename,))
     # Migrate proposal if one exists
@@ -346,7 +370,7 @@ async def rename_file(body: RenameFileRequest, db: aiosqlite.Connection = Depend
     cursor3 = await db.execute(
         "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (body.new_filename,)
     )
-    return CourseFile.model_validate(dict(await cursor3.fetchone()))
+    return CourseFile.model_validate(dict(await cursor3.fetchone()))  # type: ignore[arg-type]
 
 
 @app.post("/api/file-ops/copy", response_model=CourseFile)
@@ -363,10 +387,11 @@ async def copy_file(body: CopyFileRequest, db: aiosqlite.Connection = Depends(ge
     cursor = await db.execute("SELECT 1 FROM course_files WHERE filename = ?", (new_name,))
     if await cursor.fetchone():
         raise HTTPException(status_code=409, detail="A file with that name already exists")
+    await ensure_parent_folders(db, new_name)
     await db.execute("INSERT INTO course_files (filename, content) VALUES (?, ?)", (new_name, row["content"]))
     await db.commit()
     cursor2 = await db.execute("SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (new_name,))
-    return CourseFile.model_validate(dict(await cursor2.fetchone()))
+    return CourseFile.model_validate(dict(await cursor2.fetchone()))  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -384,21 +409,25 @@ async def get_folders(db: aiosqlite.Connection = Depends(get_db_session)):
 @app.post("/api/folders", response_model=FolderEntry, status_code=201)
 async def create_folder(body: FolderCreate, db: aiosqlite.Connection = Depends(get_db_session)):
     try:
+        await ensure_parent_folders(db, body.path)
         await db.execute("INSERT INTO folders (path) VALUES (?)", (body.path,))
         await db.commit()
     except aiosqlite.IntegrityError:
         raise HTTPException(status_code=409, detail="Folder already exists")
     cursor = await db.execute("SELECT path, created_at FROM folders WHERE path = ?", (body.path,))
-    return FolderEntry.model_validate(dict(await cursor.fetchone()))
+    return FolderEntry.model_validate(dict(await cursor.fetchone()))  # type: ignore[arg-type]
 
 
 @app.delete("/api/folders/{path:path}", status_code=204)
 async def delete_folder(path: str, db: aiosqlite.Connection = Depends(get_db_session)):
     await _fetchone_or_404(db, "SELECT 1 FROM folders WHERE path = ?", (path,), "Folder not found")
     prefix = path + "/"
-    await db.execute("DELETE FROM proposals WHERE filename LIKE ?", (prefix + "%",))
-    await db.execute("DELETE FROM course_files WHERE filename LIKE ?", (prefix + "%",))
-    await db.execute("DELETE FROM folders WHERE path = ? OR path LIKE ?", (path, prefix + "%"))
+    await db.execute("DELETE FROM proposals WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix))
+    await db.execute("DELETE FROM course_files WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix))
+    await db.execute(
+        "DELETE FROM folders WHERE path = ? OR substr(path, 1, ?) = ?",
+        (path, len(prefix), prefix),
+    )
     await db.commit()
 
 
@@ -411,12 +440,14 @@ async def rename_folder(body: FolderRenameRequest, db: aiosqlite.Connection = De
     if await collision_folder.fetchone():
         raise HTTPException(status_code=409, detail="A folder already exists at the destination")
     prefix = body.old_path + "/"
-    sub_cursor = await db.execute("SELECT path FROM folders WHERE path LIKE ?", (prefix + "%",))
+    sub_cursor = await db.execute("SELECT path FROM folders WHERE substr(path, 1, ?) = ?", (len(prefix), prefix))
     for sub_row in await sub_cursor.fetchall():
         new_sub_path = body.new_path + "/" + sub_row["path"][len(prefix) :]
         if await (await db.execute("SELECT 1 FROM folders WHERE path = ?", (new_sub_path,))).fetchone():
             raise HTTPException(status_code=409, detail=f"A folder already exists at '{new_sub_path}'")
-    cursor = await db.execute("SELECT filename, content FROM course_files WHERE filename LIKE ?", (prefix + "%",))
+    cursor = await db.execute(
+        "SELECT filename, content FROM course_files WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix)
+    )
     affected = await cursor.fetchall()
     updated_files: list[CourseFile] = []
     for file_row in affected:
@@ -427,23 +458,21 @@ async def rename_folder(body: FolderRenameRequest, db: aiosqlite.Connection = De
             raise HTTPException(status_code=409, detail=f"File already exists: {new_fname}")
         await db.execute("INSERT INTO course_files (filename, content) VALUES (?, ?)", (new_fname, file_row["content"]))
         await db.execute("DELETE FROM course_files WHERE filename = ?", (old_fname,))
-        # Migrate proposal
-        cur2 = await db.execute("SELECT proposed_content, description FROM proposals WHERE filename = ?", (old_fname,))
-        prop = await cur2.fetchone()
-        if prop:
-            await db.execute("DELETE FROM proposals WHERE filename = ?", (old_fname,))
-            await db.execute(
-                "INSERT INTO proposals (filename, proposed_content, description) VALUES (?, ?, ?)",
-                (new_fname, prop["proposed_content"], prop["description"]),
-            )
         cur3 = await db.execute(
             "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (new_fname,)
         )
-        updated_files.append(CourseFile.model_validate(dict(await cur3.fetchone())))
-    # Also rename sub-folders (use prefix-aware substr to avoid corrupting paths containing the old name)
+        updated_files.append(CourseFile.model_validate(dict(await cur3.fetchone())))  # type: ignore[arg-type]
+    # Migrate all proposals under old_path/ (including proposals for not-yet-created files)
     await db.execute(
-        "UPDATE folders SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR path LIKE ?",
-        (body.new_path, body.old_path, body.old_path, prefix + "%"),
+        "UPDATE OR REPLACE proposals SET filename = ? || substr(filename, length(?) + 1) "
+        "WHERE substr(filename, 1, ?) = ?",
+        (body.new_path, body.old_path, len(prefix), prefix),
+    )
+    # Also rename sub-folders (use prefix-aware substr to avoid corrupting paths containing the old name)
+    await ensure_parent_folders(db, body.new_path)
+    await db.execute(
+        "UPDATE folders SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR substr(path, 1, ?) = ?",
+        (body.new_path, body.old_path, body.old_path, len(prefix), prefix),
     )
     await db.commit()
     return updated_files

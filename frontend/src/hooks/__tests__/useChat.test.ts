@@ -33,7 +33,7 @@ describe('sendMessage – variant_override', () => {
     const { result } = renderHook(() => useChat())
     await act(async () => { await result.current.sendMessage('hello') })
 
-    const body = JSON.parse((vi.mocked(global.fetch).mock.calls[0][1] as RequestInit).body as string)
+    const body = JSON.parse((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body as string)
     expect(body.variant_override).toBeNull()
   })
 
@@ -55,7 +55,7 @@ describe('sendMessage – variant_override', () => {
     const { result } = renderHook(() => useChat())
     await act(async () => { await result.current.sendMessage('new message') })
 
-    const body = JSON.parse((vi.mocked(global.fetch).mock.calls[0][1] as RequestInit).body as string)
+    const body = JSON.parse((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body as string)
     expect(body.variant_override).toBeNull()
   })
 
@@ -80,8 +80,55 @@ describe('sendMessage – variant_override', () => {
     const { result } = renderHook(() => useChat())
     await act(async () => { await result.current.sendMessage('new message') })
 
-    const body = JSON.parse((vi.mocked(global.fetch).mock.calls[0][1] as RequestInit).body as string)
+    const body = JSON.parse((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body as string)
     // Only the assistant message from v1; tool_call is excluded
     expect(body.variant_override).toEqual([{ role: 'assistant', content: 'Answer 1' }])
+  })
+})
+
+describe('sendMessage – HTTP errors', () => {
+  it('shows an error in the assistant message and stops streaming when the server fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('boom', { status: 500 })))
+
+    const { result } = renderHook(() => useChat())
+    await act(async () => { await result.current.sendMessage('hello') })
+
+    const messages = useChatStore.getState().conversations[0].messages
+    expect(messages[messages.length - 1].content).toContain('HTTP 500')
+    expect(useChatStore.getState().isStreaming).toBe(false)
+  })
+})
+
+describe('sendMessage – SSE streaming', () => {
+  it('does not create an empty assistant bubble before an initial tool_call and handles CRLF', async () => {
+    const encoder = new TextEncoder()
+    const sse =
+      'event: tool_call\r\ndata: {"name":"read_course"}\r\n\r\n' +
+      'event: delta\r\ndata: {"text":"Done"}\r\n\r\n' +
+      'event: done\r\ndata: {}'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(encoder.encode(sse))
+              c.close()
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockImplementation(() => Promise.resolve(new Response('[]', { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = renderHook(() => useChat())
+    await act(async () => { await result.current.sendMessage('update') })
+
+    const rolesAndContents = useChatStore.getState().conversations[0].messages.map((m) => [m.role, m.content])
+    expect(rolesAndContents).toEqual([
+      ['user', 'update'],
+      ['tool_call', 'read_course'],
+      ['assistant', 'Done'],
+    ])
   })
 })

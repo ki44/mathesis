@@ -3,14 +3,12 @@ import json
 from collections.abc import AsyncGenerator
 
 import litellm
-from dotenv import load_dotenv
 from litellm import Message, ModelResponse, acompletion
 
 from agent_tools.storage.db_tools import list_course_files, propose_course_update, read_course
 from agent_tools.tools_utils import ToolFunction
 from config import ModelConfiguration
 
-load_dotenv()
 # litellm._logging._turn_on_debug()
 
 
@@ -25,17 +23,38 @@ class Agent:
     async def _acompletion(self, **kwargs) -> Message:
         response = await acompletion(**kwargs)
         assert isinstance(response, ModelResponse)
-        print("Full response:", json.dumps(response.model_dump(), indent=2))
         return response.choices[0].message
 
     def _initialization(self, chat_history: list | None, prompt: str) -> list:
-        """Prepare the initial chat history, add the system prompt if included."""
+        """Prepare the initial chat history, (re)setting the system prompt if included."""
         formatted_history = chat_history if chat_history is not None else []
 
-        if self.system_prompt and not any(m.get("role") == "system" for m in formatted_history if isinstance(m, dict)):
-            formatted_history.insert(0, {"role": "system", "content": self.system_prompt})
+        if self.system_prompt:
+            system_message = next((m for m in formatted_history if m.get("role") == "system"), None)
+            if system_message is None:
+                formatted_history.insert(0, {"role": "system", "content": self.system_prompt})
+            else:
+                system_message["content"] = self.system_prompt
         formatted_history.append({"role": "user", "content": prompt})
         return formatted_history
+
+    def _tool_kwargs(self, allow_tools: bool) -> dict:
+        """On the last iteration tool_choice is 'none' so the LLM must produce a final answer."""
+        if not self.tools:
+            return {}
+        return {"tools": [t.schema for t in self.tools], "tool_choice": "auto" if allow_tools else "none"}
+
+    async def _run_tool_call(self, tool_call) -> dict:
+        """Execute a tool call and return the matching 'tool' message. Errors are reported to the LLM, never raised."""
+        name = tool_call.function.name
+        tool = self._tools_by_name.get(name)
+        try:
+            if tool is None:
+                raise ValueError(f"Unknown tool: {name}")
+            output = await tool(**json.loads(tool_call.function.arguments or "{}"))
+        except Exception as e:
+            output = f"Error: {e}"
+        return {"role": "tool", "tool_call_id": tool_call.id, "content": json.dumps(output)}
 
     async def acompletion(
         self,
@@ -57,29 +76,14 @@ class Agent:
             message = await self._acompletion(
                 **config,
                 messages=chat_history,
-                tools=[tool.schema for tool in self.tools] if self.tools else None,
-                tool_choice="auto",
-                reasoning_effort="low",
+                **self._tool_kwargs(allow_tools=_ < self.config.max_iterations),
             )
             chat_history.append(message.model_dump(exclude_none=True))
 
-            if message.tool_calls:
-                for tool_call in message.tool_calls:
-                    fn_name = tool_call.function.name
-                    fn_args = json.loads(tool_call.function.arguments)
-
-                    tool = self._tools_by_name.get(fn_name)
-                    if tool is None:
-                        raise ValueError(f"Unknown tool: {fn_name}")
-                    if _ >= self.config.max_iterations:
-                        tool_output = f"Sys Error: Maximum tool iteration limit {self.config.max_iterations} reached."
-                    else:
-                        tool_output = await tool(**fn_args)
-                    chat_history.append(
-                        {"role": "tool", "tool_call_id": tool_call.id, "content": json.dumps(tool_output)}
-                    )
-            else:
+            if not message.tool_calls:
                 break
+            for tool_call in message.tool_calls:
+                chat_history.append(await self._run_tool_call(tool_call))
         return message  # pyright: ignore[reportPossiblyUnboundVariable]
 
     async def stream(
@@ -97,12 +101,13 @@ class Agent:
                 response = await acompletion(
                     **config,
                     messages=chat_history,
-                    tools=[t.schema for t in self.tools] if self.tools else None,
-                    tool_choice="auto",
+                    **self._tool_kwargs(allow_tools=_ < self.config.max_iterations),
                     stream=True,
                 )
                 async for chunk in response:  # type: ignore[union-attr]
                     collected_chunks.append(chunk)
+                    if not chunk.choices:
+                        continue
                     delta = chunk.choices[0].delta
                     if delta.content:
                         yield _sse("delta", {"text": delta.content})
@@ -110,7 +115,11 @@ class Agent:
                 yield _sse("error", {"message": str(e)})
                 return
 
+            if not collected_chunks:
+                break
             full_response = litellm.stream_chunk_builder(collected_chunks, messages=chat_history)
+            if full_response is None or not full_response.choices:
+                break
             message = full_response.choices[0].message  # type: ignore[union-attr]
             chat_history.append(message.model_dump(exclude_none=True))
 
@@ -118,25 +127,8 @@ class Agent:
                 break
 
             for tool_call in message.tool_calls:
-                fn_name = tool_call.function.name
-                fn_args = json.loads(tool_call.function.arguments)
-                yield _sse("tool_call", {"name": fn_name})
-
-                tool = self._tools_by_name.get(fn_name)
-                if tool is None:
-                    yield _sse("error", {"message": f"Unknown tool: {fn_name}"})
-                    return
-                if _ >= self.config.max_iterations:
-                    tool_output = f"Sys Error: Maximum tool iteration limit {self.config.max_iterations} reached."
-                else:
-                    tool_output = await tool(**fn_args)
-                chat_history.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": json.dumps(tool_output),
-                    }
-                )
+                yield _sse("tool_call", {"name": tool_call.function.name})
+                chat_history.append(await self._run_tool_call(tool_call))
         yield _sse("done", {})
 
 

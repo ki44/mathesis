@@ -1,10 +1,12 @@
 import type React from 'react'
 
 export function ctxMenuStyle(x: number, y: number): React.CSSProperties {
+  const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - 180) : x
+  const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - 260) : y
   return {
     position: 'fixed',
-    top: y,
-    left: x,
+    top: Math.min(y, maxY),
+    left: Math.min(x, maxX),
     background: 'var(--bg-3)',
     border: '1px solid var(--border-2)',
     borderRadius: 4,

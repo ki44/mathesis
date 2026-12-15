@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useCourseStore } from '../store/courseStore'
 import { useContextMenuClose } from '../hooks/useContextMenuClose'
 import { useThemeStore } from '../store/themeStore'
@@ -233,6 +233,22 @@ export function Sidebar() {
   const [createError, setCreateError] = useState<string | null>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
   const [pendingDelete, setPendingDelete] = useState<TreeNode | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const reportError = useCallback((err: unknown) => {
+    const raw = err instanceof Error ? err.message : String(err)
+    let msg = raw
+    try {
+      const parsed = JSON.parse(raw) as { detail?: unknown }
+      if (typeof parsed.detail === 'string') msg = parsed.detail
+    } catch { /* non-JSON message */ }
+    setActionError(msg)
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current)
+    errorTimerRef.current = setTimeout(() => setActionError(null), 4000)
+  }, [])
+
+  useEffect(() => () => { if (errorTimerRef.current) clearTimeout(errorTimerRef.current) }, [])
 
   const closeCtxMenu = useCallback(() => setCtxMenu(null), [])
   useContextMenuClose(closeCtxMenu)
@@ -245,9 +261,13 @@ export function Sidebar() {
     if (creating) setTimeout(() => createInputRef.current?.focus(), 30)
   }, [creating])
 
-  const tree = buildTree(
-    Array.from(new Set([...files.map((f) => f.filename), ...Object.keys(proposals)])),
-    folders.map((f) => f.path),
+  const tree = useMemo(
+    () =>
+      buildTree(
+        Array.from(new Set([...files.map((f) => f.filename), ...Object.keys(proposals)])),
+        folders.map((f) => f.path),
+      ),
+    [files, proposals, folders],
   )
 
   const toggleFolder = (path: string) =>
@@ -273,7 +293,7 @@ export function Sidebar() {
       try {
         if (isFolder) await renameFolder(node, newPath)
         else await renameFile(node, newPath)
-      } catch (err) { console.error(err) }
+      } catch (err) { reportError(err) }
     }
     setRenamingPath(null)
   }
@@ -287,8 +307,8 @@ export function Sidebar() {
     if (!pendingDelete) return
     const node = pendingDelete
     setPendingDelete(null)
-    if (node.kind === 'folder') await deleteFolder(node.path).catch(() => {})
-    else await deleteFile(node.path).catch(() => {})
+    if (node.kind === 'folder') await deleteFolder(node.path).catch(reportError)
+    else await deleteFile(node.path).catch(reportError)
   }
 
   const startCreating = (parentPath: string | null, kind: 'file' | 'folder') => {
@@ -316,12 +336,12 @@ export function Sidebar() {
 
   const handleDuplicate = (node: TreeNode) => {
     setCtxMenu(null)
-    copyFile(node.path).catch(() => {})
+    copyFile(node.path).catch(reportError)
   }
 
   const handlePaste = (targetFolder: string | null) => {
     setCtxMenu(null)
-    pasteItem(targetFolder).catch(() => {})
+    pasteItem(targetFolder).catch(reportError)
   }
 
   const handleExport = (node: TreeNode) => {
@@ -330,7 +350,7 @@ export function Sidebar() {
       const file = files.find((f) => f.filename === node.path)
       if (file) exportFile(file.filename, file.content)
     } else {
-      exportFolder(node.path, files).catch(() => {})
+      exportFolder(node.path, files).catch(reportError)
     }
   }
 
@@ -357,8 +377,8 @@ export function Sidebar() {
     const newPath = targetFolder ? `${targetFolder}/${basename}` : basename
     if (newPath !== sourcePath && !newPath.startsWith(sourcePath + '/')) {
       const isFolder = folders.some((f) => f.path === sourcePath)
-      if (isFolder) renameFolder(sourcePath, newPath).catch(() => {})
-      else renameFile(sourcePath, newPath).catch(() => {})
+      if (isFolder) renameFolder(sourcePath, newPath).catch(reportError)
+      else renameFile(sourcePath, newPath).catch(reportError)
     }
     setDragPath(null); setDragOverPath(null)
   }
@@ -431,12 +451,22 @@ export function Sidebar() {
           <div style={{ display: 'flex', gap: 2, alignItems: 'center' }}>
             <button onClick={() => startCreating(null, 'file')} title="New file" className="icon-btn"><IcoNewFile /></button>
             <button onClick={() => startCreating(null, 'folder')} title="New folder" className="icon-btn"><IcoNewFolder /></button>
-            <button onClick={() => exportProject(files).catch(() => {})} title="Export project" className="icon-btn"><IcoExport /></button>
+            <button onClick={() => exportProject(files).catch(reportError)} title="Export project" className="icon-btn"><IcoExport /></button>
             <button onClick={toggle} title="Toggle theme" className="icon-btn">
               {theme === 'dark' ? <IcoSun /> : <IcoMoon />}
             </button>
           </div>
         </div>
+
+        {actionError && (
+          <div
+            onClick={() => setActionError(null)}
+            title="Click to dismiss"
+            style={{ padding: '6px 10px', background: 'rgba(220,38,38,0.15)', borderBottom: '1px solid rgba(220,38,38,0.35)', color: '#f87171', fontSize: 12, cursor: 'pointer', flexShrink: 0 }}
+          >
+            {actionError}
+          </div>
+        )}
 
         {/* Tree */}
         <div
@@ -450,8 +480,8 @@ export function Sidebar() {
             const basename = sourcePath.split('/').pop()!
             if (basename !== sourcePath) {
               const isFolder = folders.some((f) => f.path === sourcePath)
-              if (isFolder) renameFolder(sourcePath, basename).catch(() => {})
-              else renameFile(sourcePath, basename).catch(() => {})
+              if (isFolder) renameFolder(sourcePath, basename).catch(reportError)
+              else renameFile(sourcePath, basename).catch(reportError)
             }
             setDragPath(null); setDragOverPath(null)
           }}

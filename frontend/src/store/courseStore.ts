@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 import type { ClipboardItem, CourseFile, FolderEntry, Proposal } from '../types'
 
+const MAX_UNDO = 30
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+const persistActive = (filename: string | null) => {
+  if (filename) localStorage.setItem('mathesis:activeFilename', filename)
+  else localStorage.removeItem('mathesis:activeFilename')
+}
+const pushUndo = (stack: Array<() => Promise<void>>, fn: () => Promise<void>) => [...stack.slice(-(MAX_UNDO - 1)), fn]
 
 interface CourseState {
   files: CourseFile[]
@@ -64,12 +70,8 @@ export const useCourseStore = create<CourseState>((set, get) => ({
 
   setActiveFilename: (filename) => {
     set({ activeFilename: filename })
-    if (filename) {
-      get().openFile(filename)
-      localStorage.setItem('mathesis:activeFilename', filename)
-    } else {
-      localStorage.removeItem('mathesis:activeFilename')
-    }
+    if (filename) get().openFile(filename)
+    persistActive(filename)
   },
 
   openFile: (filename) =>
@@ -84,6 +86,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         state.activeFilename === filename
           ? ([...openFiles].reverse().find((f) => state.pinnedFiles.includes(f)) ?? openFiles[openFiles.length - 1] ?? null)
           : state.activeFilename
+      persistActive(activeFilename)
       return { openFiles, activeFilename }
     }),
 
@@ -102,6 +105,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
       const activeFilename = toClose.has(state.activeFilename ?? '')
         ? (openFiles[openFiles.length - 1] ?? null)
         : state.activeFilename
+      persistActive(activeFilename)
       return { openFiles, activeFilename }
     }),
 
@@ -144,10 +148,21 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     const file: CourseFile = await res.json()
     set((state) => ({
       files: [...state.files, file].sort((a, b) => a.filename.localeCompare(b.filename)),
-      undoStack: [...state.undoStack, async () => {
+      undoStack: pushUndo(state.undoStack, async () => {
         const r = await fetch(`/api/courses/${encodePath(filename)}`, { method: 'DELETE' })
-        if (r.ok) set((s) => { const p = { ...s.proposals }; delete p[filename]; return { files: s.files.filter((f) => f.filename !== filename), proposals: p } })
-      }],
+        if (r.ok) {
+          set((s) => {
+            const p = { ...s.proposals }
+            delete p[filename]
+            const openFiles = s.openFiles.filter((f) => f !== filename)
+            const pinnedFiles = s.pinnedFiles.filter((f) => f !== filename)
+            const activeFilename =
+              s.activeFilename === filename ? (openFiles[openFiles.length - 1] ?? null) : s.activeFilename
+            persistActive(activeFilename)
+            return { files: s.files.filter((f) => f.filename !== filename), openFiles, pinnedFiles, activeFilename, proposals: p }
+          })
+        }
+      }),
     }))
   },
 
@@ -200,6 +215,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         const pinnedFiles = state.pinnedFiles.filter((f) => f !== filename)
         const activeFilename =
           state.activeFilename === filename ? (openFiles[openFiles.length - 1] ?? null) : state.activeFilename
+        persistActive(activeFilename)
         return { proposals, openFiles, pinnedFiles, activeFilename }
       }
       return { proposals }
@@ -217,10 +233,12 @@ export const useCourseStore = create<CourseState>((set, get) => ({
       delete proposals[filename]
       const activeFilename =
         state.activeFilename === filename ? (openFiles[openFiles.length - 1] ?? null) : state.activeFilename
+      persistActive(activeFilename)
       return { files, openFiles, pinnedFiles, proposals, activeFilename }
     })
     const res = await fetch(`/api/courses/${encodePath(filename)}`, { method: 'DELETE' })
     if (!res.ok) {
+      persistActive(snapshot.activeFilename)
       set({
         files: snapshot.files,
         openFiles: snapshot.openFiles,
@@ -231,10 +249,10 @@ export const useCourseStore = create<CourseState>((set, get) => ({
       throw new Error(await res.text())
     }
     set((state) => ({
-      undoStack: [...state.undoStack, async () => {
+      undoStack: pushUndo(state.undoStack, async () => {
         const r = await fetch('/api/courses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename, content }) })
         if (r.ok) { const file: CourseFile = await r.json(); set((s) => ({ files: [...s.files, file].sort((a, b) => a.filename.localeCompare(b.filename)) })) }
-      }],
+      }),
     }))
   },
 
@@ -252,13 +270,15 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         proposals[newFilename] = { ...proposals[oldFilename], filename: newFilename }
         delete proposals[oldFilename]
       }
+      const activeFilename = state.activeFilename === oldFilename ? newFilename : state.activeFilename
+      persistActive(activeFilename)
       return {
         files: state.files.map((f) => (f.filename === oldFilename ? updated : f)),
         openFiles: state.openFiles.map((f) => (f === oldFilename ? newFilename : f)),
         pinnedFiles: state.pinnedFiles.map((f) => (f === oldFilename ? newFilename : f)),
-        activeFilename: state.activeFilename === oldFilename ? newFilename : state.activeFilename,
+        activeFilename,
         proposals,
-        undoStack: [...state.undoStack, async () => {
+        undoStack: pushUndo(state.undoStack, async () => {
           const r = await fetch('/api/file-ops/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_filename: newFilename, new_filename: oldFilename }) })
           if (!r.ok) return
           const rev: CourseFile = await r.json()
@@ -273,7 +293,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
               proposals: p,
             }
           })
-        }],
+        }),
       }
     })
   },
@@ -304,10 +324,29 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     const folder: FolderEntry = await res.json()
     set((state) => ({
       folders: [...state.folders, folder].sort((a, b) => a.path.localeCompare(b.path)),
-      undoStack: [...state.undoStack, async () => {
+      undoStack: pushUndo(state.undoStack, async () => {
         const r = await fetch(`/api/folders/${encodePath(path)}`, { method: 'DELETE' })
-        if (r.ok) set((s) => ({ folders: s.folders.filter((f) => f.path !== path && !f.path.startsWith(path + '/')) }))
-      }],
+        if (r.ok) {
+          const prefix = path + '/'
+          set((s) => {
+            const openFiles = s.openFiles.filter((f) => !f.startsWith(prefix))
+            const pinnedFiles = s.pinnedFiles.filter((f) => !f.startsWith(prefix))
+            const activeFilename = s.activeFilename?.startsWith(prefix)
+              ? (openFiles[openFiles.length - 1] ?? null)
+              : s.activeFilename
+            persistActive(activeFilename)
+            const proposals = Object.fromEntries(Object.entries(s.proposals).filter(([k]) => !k.startsWith(prefix)))
+            return {
+              folders: s.folders.filter((f) => f.path !== path && !f.path.startsWith(prefix)),
+              files: s.files.filter((f) => !f.filename.startsWith(prefix)),
+              openFiles,
+              pinnedFiles,
+              activeFilename,
+              proposals,
+            }
+          })
+        }
+      }),
     }))
   },
 
@@ -324,6 +363,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
       const activeFilename = state.activeFilename?.startsWith(prefix)
         ? (openFiles[openFiles.length - 1] ?? null)
         : state.activeFilename
+      persistActive(activeFilename)
       const proposals = Object.fromEntries(Object.entries(state.proposals).filter(([k]) => !k.startsWith(prefix)))
       return {
         folders: state.folders.filter((f) => f.path !== path && !f.path.startsWith(prefix)),
@@ -336,6 +376,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     })
     const res = await fetch(`/api/folders/${encodePath(path)}`, { method: 'DELETE' })
     if (!res.ok) {
+      persistActive(snapshot.activeFilename)
       set({
         files: snapshot.files,
         folders: snapshot.folders,
@@ -347,7 +388,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
       throw new Error(await res.text())
     }
     set((state) => ({
-      undoStack: [...state.undoStack, async () => {
+      undoStack: pushUndo(state.undoStack, async () => {
         const r0 = await fetch('/api/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) })
         if (r0.ok) { const f: FolderEntry = await r0.json(); set((s) => ({ folders: [...s.folders, f].sort((a, b) => a.path.localeCompare(b.path)) })) }
         for (const sf of subFoldersToSave) {
@@ -358,7 +399,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
           const r = await fetch('/api/courses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename: f.filename, content: f.content }) })
           if (r.ok) { const file: CourseFile = await r.json(); set((s) => ({ files: [...s.files, file].sort((a, b) => a.filename.localeCompare(b.filename)) })) }
         }
-      }],
+      }),
     }))
   },
 
@@ -394,11 +435,15 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         pinnedFiles: state.pinnedFiles.map((f) =>
           f.startsWith(prefix) ? newPath + '/' + f.slice(prefix.length) : f,
         ),
-        activeFilename: state.activeFilename?.startsWith(prefix)
-          ? newPath + '/' + state.activeFilename.slice(prefix.length)
-          : state.activeFilename,
+        activeFilename: (() => {
+          const next = state.activeFilename?.startsWith(prefix)
+            ? newPath + '/' + state.activeFilename.slice(prefix.length)
+            : state.activeFilename
+          persistActive(next)
+          return next
+        })(),
         proposals,
-        undoStack: [...state.undoStack, async () => {
+        undoStack: pushUndo(state.undoStack, async () => {
           const r = await fetch('/api/folder-ops/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_path: newPath, new_path: oldPath }) })
           if (!r.ok) return
           const revertedFiles: CourseFile[] = await r.json()
@@ -426,7 +471,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
               proposals: p,
             }
           })
-        }],
+        }),
       }
     })
   },

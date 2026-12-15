@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import Editor, { DiffEditor, type OnMount } from '@monaco-editor/react'
 import { MarkdownRenderer, calloutTheme, CALLOUT_RE, calloutMod } from './MarkdownRenderer'
 import { useThemeStore } from '../store/themeStore'
@@ -91,7 +91,7 @@ function hunkDecisionStyle(type: 'accept' | 'reject', accepted: boolean | null):
   return { ...BTN_BASE_STYLE, background: accepted === false ? REJECT_ACTIVE : REJECT_BG, border: `1px solid ${accepted === false ? REJECT_ACTIVE : REJECT_BORDER}`, color: accepted === false ? '#fff' : REJECT_TEXT, padding: '2px 10px', fontSize: 11 }
 }
 
-function InlineCalloutContainer({ title, calloutType, permanent, inner, side, open, onToggle, decisions, setDecisions }: {
+function InlineCalloutContainer({ title, calloutType, permanent, inner, side, open, onToggle, hunks, decisions, setDecisions }: {
   title: string
   calloutType?: string
   permanent: boolean
@@ -99,6 +99,7 @@ function InlineCalloutContainer({ title, calloutType, permanent, inner, side, op
   side: 'original' | 'modified'
   open: boolean
   onToggle: () => void
+  hunks: ILineChange[]
   decisions: HunkDecision[]
   setDecisions: React.Dispatch<React.SetStateAction<HunkDecision[]>>
 }) {
@@ -116,15 +117,22 @@ function InlineCalloutContainer({ title, calloutType, permanent, inner, side, op
         <div style={{ padding: '4px 16px 8px', borderTop: '1px solid var(--border)' }}>
           {inner.map((seg, idx) => {
             if (seg.hunkIndex === null) return <div key={idx}><MarkdownRenderer content={seg.text} compact /></div>
+            const hunkIdx = seg.hunkIndex
+            const dec = decisions[hunkIdx]
             if (side === 'original') {
+              const isPureDeletion = hunks[hunkIdx]?.modifiedEndLineNumber === 0
               return (
-                <div key={idx} style={{ background: 'rgba(220,38,38,0.10)', borderLeft: '3px solid rgba(200,60,60,0.55)', paddingLeft: 8, marginLeft: -8 }}>
+                <div key={idx} style={{ position: 'relative', background: 'rgba(220,38,38,0.10)', borderLeft: '3px solid rgba(200,60,60,0.55)', paddingLeft: 8, marginLeft: -8, paddingRight: isPureDeletion ? 140 : 0 }}>
+                  {isPureDeletion && (
+                    <div style={{ position: 'absolute', top: 4, right: 4, display: 'flex', gap: 4 }}>
+                      <button onClick={() => decide(hunkIdx, true)} style={hunkDecisionStyle('accept', dec?.accepted ?? null)}>Accept</button>
+                      <button onClick={() => decide(hunkIdx, false)} style={hunkDecisionStyle('reject', dec?.accepted ?? null)}>Reject</button>
+                    </div>
+                  )}
                   <MarkdownRenderer content={seg.text} compact />
                 </div>
               )
             }
-            const hunkIdx = seg.hunkIndex
-            const dec = decisions[hunkIdx]
             return (
               <div key={idx} style={{ position: 'relative', background: 'rgba(34,197,94,0.10)', borderLeft: '3px solid rgba(34,197,94,0.55)', paddingLeft: 8, marginLeft: -8, paddingRight: 140 }}>
                 <div style={{ position: 'absolute', top: 4, right: 4, display: 'flex', gap: 4 }}>
@@ -281,6 +289,7 @@ function PlainEditor() {
   const revision = fileRevisions[activeFilename ?? ''] ?? 0
 
   const [isDirty, setIsDirty] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [liveContent, setLiveContent] = useState(activeFile?.content ?? '')
   const [cursorLine, setCursorLine] = useState(1)
   const [showEdit, setShowEdit] = useState(true)
@@ -292,6 +301,7 @@ function PlainEditor() {
   useEffect(() => {
     clearTimeout(debounceTimerRef.current ?? undefined)
     setIsDirty(false)
+    setSaveError(null)
     const content = activeFile?.content ?? ''
     currentValueRef.current = content
     savedContentRef.current = content
@@ -307,9 +317,14 @@ function PlainEditor() {
   const saveRef = useRef<() => Promise<void>>(async () => {})
   saveRef.current = async () => {
     if (!activeFilename || !isDirty) return
-    await saveFile(activeFilename, currentValueRef.current)
-    savedContentRef.current = currentValueRef.current
-    setIsDirty(false)
+    try {
+      await saveFile(activeFilename, currentValueRef.current)
+      savedContentRef.current = currentValueRef.current
+      setIsDirty(false)
+      setSaveError(null)
+    } catch {
+      setSaveError('Save failed')
+    }
   }
 
   const handleMount: OnMount = (editor, monacoInstance) => {
@@ -389,6 +404,7 @@ function PlainEditor() {
           background: 'var(--bg-2)',
         }}
       >
+        {saveError && <span style={{ color: '#f87171', fontSize: 12 }}>{saveError}</span>}
         {isDirty && (
           <span title="Unsaved changes (Ctrl+S)" style={{ color: '#f9c74f', fontSize: 12 }}>●</span>
         )}
@@ -450,6 +466,9 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
 
   const editorRef = useRef<IDiffEditor | null>(null)
   const initializedRef = useRef(false)
+  const disposedRef = useRef(false)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const disposablesRef = useRef<Monaco.IDisposable[]>([])
   const zoneIdsRef = useRef<string[]>([])
   const btnRefsRef = useRef<Array<{ accept: HTMLButtonElement; reject: HTMLButtonElement }>>([])
   const leftScrollRef = useRef<HTMLDivElement | null>(null)
@@ -466,6 +485,16 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
   const originalContent = activeFile?.content ?? ''
   const proposal = activeFilename ? proposals[activeFilename] : undefined
 
+  useEffect(() => {
+    disposedRef.current = false
+    return () => {
+      disposedRef.current = true
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
+      disposablesRef.current.forEach((d) => d.dispose())
+      disposablesRef.current = []
+    }
+  }, [])
+
   // Reset hunk state and live content when proposal changes
   useEffect(() => {
     initializedRef.current = false
@@ -481,14 +510,17 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
 
   const handleMount = useCallback((editor: IDiffEditor) => {
     editorRef.current = editor
+    disposablesRef.current.forEach((d) => d.dispose())
+    disposablesRef.current = []
 
     // syncHunks is called on every diff update. It keeps hunks in sync with Monaco's live
     // diff output. decisions is only reset on the first successful init (per proposal).
     const syncHunks = () => {
+      if (disposedRef.current) return
       const changes = editor.getLineChanges()
       if (changes === null) {
         // Monaco hasn't computed the diff yet — retry
-        setTimeout(syncHunks, 100)
+        retryTimerRef.current = setTimeout(syncHunks, 100)
         return
       }
       if (!initializedRef.current) {
@@ -498,16 +530,20 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
         }
         initializedRef.current = true
         setDecisions(changes.map(() => ({ accepted: null })))
+      } else {
+        setDecisions((prev) =>
+          prev.length === changes.length ? prev : changes.map((_, i) => prev[i] ?? { accepted: null }),
+        )
       }
       setHunks(changes)
     }
 
-    editor.onDidUpdateDiff(syncHunks)
-    setTimeout(syncHunks, 300)
+    disposablesRef.current.push(editor.onDidUpdateDiff(syncHunks))
+    retryTimerRef.current = setTimeout(syncHunks, 300)
 
     // Keep modifiedContent in sync with manual edits in the diff editor
     const modEditor = editor.getModifiedEditor()
-    modEditor.onDidChangeModelContent(() => setModifiedContent(modEditor.getValue()))
+    disposablesRef.current.push(modEditor.onDidChangeModelContent(() => setModifiedContent(modEditor.getValue())))
   }, [])
 
   // Create per-hunk accept/reject widgets when hunks are initialised
@@ -588,6 +624,13 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
     await applyContent(computeMergedContent(decs, hunks, originalContent, modifiedContent))
   }
 
+  async function handleRejectAll() {
+    if (!activeFilename) return
+    setIsApplying(true)
+    try { await rejectProposal(activeFilename) }
+    finally { setIsApplying(false) }
+  }
+
   async function handleAcceptAll() {
     if (hunks.length > 0) {
       await handleApply(hunks.map(() => ({ accepted: true as const })))
@@ -604,8 +647,11 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
     syncingScroll.current = false
   }
 
+  const originalSegments = useMemo(() => buildAnnotatedContent(originalContent, hunks, 'original'), [originalContent, hunks])
+  const modifiedSegments = useMemo(() => buildAnnotatedContent(modifiedContent, hunks, 'modified'), [modifiedContent, hunks])
+
   function renderPane(
-    content: string,
+    segments: ContentSegment[],
     side: 'original' | 'modified',
     scrollRef: React.MutableRefObject<HTMLDivElement | null>,
     peerRef: React.MutableRefObject<HTMLDivElement | null>,
@@ -614,20 +660,27 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div ref={scrollRef} onScroll={() => syncScroll(scrollRef.current, peerRef.current)} style={{ flex: 1, overflowY: 'auto', background: 'var(--bg-1)' }}>
           <div style={{ padding: '24px 32px', maxWidth: 800, margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
-            {buildAnnotatedContent(content, hunks, side).map((seg, i) => {
+            {segments.map((seg, i) => {
               if (seg.kind === 'callout') {
                 const open = openCallouts[i] ?? (seg.inner.some(s => s.hunkIndex !== null) || seg.defaultOpen)
-                return <InlineCalloutContainer key={i} title={seg.title} calloutType={seg.calloutType} permanent={seg.permanent} inner={seg.inner} side={side} open={open} onToggle={() => setOpenCallouts(prev => ({ ...prev, [i]: !open }))} decisions={decisions} setDecisions={setDecisions} />
+                return <InlineCalloutContainer key={i} title={seg.title} calloutType={seg.calloutType} permanent={seg.permanent} inner={seg.inner} side={side} open={open} onToggle={() => setOpenCallouts(prev => ({ ...prev, [i]: !open }))} hunks={hunks} decisions={decisions} setDecisions={setDecisions} />
               }
               if (seg.hunkIndex === null) return <div key={i}><MarkdownRenderer content={seg.text} compact /></div>
+              const hunkIdx = seg.hunkIndex
               if (side === 'original') {
+                const isPureDeletion = hunks[hunkIdx]?.modifiedEndLineNumber === 0
                 return (
-                  <div key={i} style={{ background: 'rgba(220,38,38,0.10)', borderLeft: '3px solid rgba(200,60,60,0.55)', paddingLeft: 8, marginLeft: -11 }}>
+                  <div key={i} style={{ position: 'relative', background: 'rgba(220,38,38,0.10)', borderLeft: '3px solid rgba(200,60,60,0.55)', paddingLeft: 8, marginLeft: -11, paddingRight: isPureDeletion ? 140 : 0 }}>
+                    {isPureDeletion && (
+                      <div style={{ position: 'absolute', top: 4, right: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button onClick={() => decide(hunkIdx, true)} style={hunkDecisionStyle('accept', decisions[hunkIdx]?.accepted ?? null)}>Accept</button>
+                        <button onClick={() => decide(hunkIdx, false)} style={hunkDecisionStyle('reject', decisions[hunkIdx]?.accepted ?? null)}>Reject</button>
+                      </div>
+                    )}
                     <MarkdownRenderer content={seg.text} compact />
                   </div>
                 )
               }
-              const hunkIdx = seg.hunkIndex
               return (
                 <div key={i} style={{ position: 'relative', background: 'rgba(34,197,94,0.10)', borderLeft: '3px solid rgba(34,197,94,0.55)', paddingLeft: 8, marginLeft: -11, paddingRight: 140 }}>
                   <div style={{ position: 'absolute', top: 4, right: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -670,7 +723,7 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
         <button onClick={handleAcceptAll} disabled={isApplying} style={{ ...BTN_BASE_STYLE, background: isApplying ? 'rgba(255,255,255,0.08)' : '#16a34a' }}>
           {isApplying ? '...' : 'Accept all'}
         </button>
-        <button onClick={() => rejectProposal(activeFilename!)} style={{ ...BTN_BASE_STYLE, background: '#dc2626' }}>
+        <button onClick={handleRejectAll} disabled={isApplying} style={{ ...BTN_BASE_STYLE, background: isApplying ? 'rgba(255,255,255,0.08)' : '#dc2626' }}>
           Reject all
         </button>
         <button
@@ -708,9 +761,9 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
         {/* Preview panels overlay — z-index:101 sits above Monaco's view zone buttons (z-index:100) */}
         {isPreview && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 101, display: 'flex', overflow: 'hidden', background: 'var(--bg-1)' }}>
-            {renderPane(originalContent, 'original', leftScrollRef, rightScrollRef)}
+            {renderPane(originalSegments, 'original', leftScrollRef, rightScrollRef)}
             <div style={{ width: 1, background: 'var(--border)', flexShrink: 0 }} />
-            {renderPane(modifiedContent, 'modified', rightScrollRef, leftScrollRef)}
+            {renderPane(modifiedSegments, 'modified', rightScrollRef, leftScrollRef)}
           </div>
         )}
       </div>

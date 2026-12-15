@@ -72,8 +72,8 @@ export function TabBar() {
   }
 
   const closeToRight = (filename: string) => {
-    const idx = openFiles.indexOf(filename)
-    closeMultiple(openFiles.slice(idx + 1))
+    const idx = tabs.indexOf(filename)
+    if (idx !== -1) closeMultiple(tabs.slice(idx + 1))
   }
 
   const copyPath = (filename: string) => {

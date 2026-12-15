@@ -13,11 +13,15 @@ export function useChat() {
   const clearVariantRuns = useChatStore((s) => s.clearVariantRuns)
   const fetchProposals = useCourseStore((s) => s.fetchProposals)
   const fetchFiles = useCourseStore((s) => s.fetchFiles)
+  const fetchFolders = useCourseStore((s) => s.fetchFolders)
 
   const stream = useCallback(
     async (text: string, convId: string, rerun: boolean, variantOverride: Array<{ role: string; content: string }> | null = null) => {
-      let asstId = addMessage(convId, { role: 'assistant', content: '' })
-      let needNewAsst = false
+      let asstId: string | null = null
+      const ensureAsst = () => {
+        if (!asstId) asstId = addMessage(convId, { role: 'assistant', content: '' })
+        return asstId
+      }
       setIsStreaming(true)
 
       try {
@@ -35,8 +39,7 @@ export function useChat() {
 
         while (true) {
           const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
+          buffer += (done ? decoder.decode() + '\n\n' : decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n')
 
           const parts = buffer.split('\n\n')
           buffer = parts.pop() ?? ''
@@ -59,28 +62,25 @@ export function useChat() {
             }
 
             if (event === 'delta') {
-              if (needNewAsst) {
-                asstId = addMessage(convId, { role: 'assistant', content: '' })
-                needNewAsst = false
-              }
-              appendDelta(convId, asstId, payload.text ?? '')
+              appendDelta(convId, ensureAsst(), payload.text ?? '')
             } else if (event === 'tool_call') {
               addMessage(convId, { role: 'tool_call', content: `${payload.name}` })
-              needNewAsst = true
+              asstId = null
             } else if (event === 'done') {
-              await Promise.all([fetchProposals(), fetchFiles()])
+              await Promise.all([fetchProposals(), fetchFiles(), fetchFolders()])
             } else if (event === 'error') {
-              appendDelta(convId, asstId, `\n\n⚠ Error: ${payload.message}`)
+              appendDelta(convId, ensureAsst(), `\n\n⚠ Error: ${payload.message}`)
             }
           }
+          if (done) break
         }
       } catch (err) {
-        appendDelta(convId, asstId, `\n\n⚠ Network error: ${String(err)}`)
+        appendDelta(convId, ensureAsst(), `\n\n⚠ Network error: ${String(err)}`)
       } finally {
         setIsStreaming(false)
       }
     },
-    [addMessage, appendDelta, setIsStreaming, fetchProposals, fetchFiles],
+    [addMessage, appendDelta, setIsStreaming, fetchProposals, fetchFiles, fetchFolders],
   )
 
   const sendMessage = useCallback(

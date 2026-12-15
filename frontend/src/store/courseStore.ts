@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { ClipboardItem, CourseFile, FolderEntry, Proposal } from '../types'
 
+const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+
 interface CourseState {
   files: CourseFile[]
   folders: FolderEntry[]
@@ -143,14 +145,14 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     set((state) => ({
       files: [...state.files, file].sort((a, b) => a.filename.localeCompare(b.filename)),
       undoStack: [...state.undoStack, async () => {
-        const r = await fetch(`/api/courses/${encodeURIComponent(filename)}`, { method: 'DELETE' })
+        const r = await fetch(`/api/courses/${encodePath(filename)}`, { method: 'DELETE' })
         if (r.ok) set((s) => { const p = { ...s.proposals }; delete p[filename]; return { files: s.files.filter((f) => f.filename !== filename), proposals: p } })
       }],
     }))
   },
 
   applyChanges: async (filename, content) => {
-    const res = await fetch(`/api/courses/${encodeURIComponent(filename)}`, {
+    const res = await fetch(`/api/courses/${encodePath(filename)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content }),
@@ -160,16 +162,22 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     set((state) => {
       const proposals = { ...state.proposals }
       delete proposals[filename]
+      const exists = state.files.some((f) => f.filename === filename)
       return {
-        files: state.files.map((f) => (f.filename === filename ? updated : f)),
+        files: exists
+          ? state.files.map((f) => (f.filename === filename ? updated : f))
+          : [...state.files, updated].sort((a, b) => a.filename.localeCompare(b.filename)),
         proposals,
         fileRevisions: { ...state.fileRevisions, [filename]: (state.fileRevisions[filename] ?? 0) + 1 },
       }
     })
+    if (filename.includes('/') && !get().folders.some((f) => f.path === filename.slice(0, filename.lastIndexOf('/')))) {
+      await get().fetchFolders()
+    }
   },
 
   saveFile: async (filename, content) => {
-    const res = await fetch(`/api/courses/${encodeURIComponent(filename)}`, {
+    const res = await fetch(`/api/courses/${encodePath(filename)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content }),
@@ -182,11 +190,18 @@ export const useCourseStore = create<CourseState>((set, get) => ({
   },
 
   rejectProposal: async (filename) => {
-    const res = await fetch(`/api/proposals/${encodeURIComponent(filename)}`, { method: 'DELETE' })
+    const res = await fetch(`/api/proposals/${encodePath(filename)}`, { method: 'DELETE' })
     if (!res.ok) throw new Error('Failed to reject proposal')
     set((state) => {
       const proposals = { ...state.proposals }
       delete proposals[filename]
+      if (!state.files.some((f) => f.filename === filename)) {
+        const openFiles = state.openFiles.filter((f) => f !== filename)
+        const pinnedFiles = state.pinnedFiles.filter((f) => f !== filename)
+        const activeFilename =
+          state.activeFilename === filename ? (openFiles[openFiles.length - 1] ?? null) : state.activeFilename
+        return { proposals, openFiles, pinnedFiles, activeFilename }
+      }
       return { proposals }
     })
   },
@@ -204,7 +219,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         state.activeFilename === filename ? (openFiles[openFiles.length - 1] ?? null) : state.activeFilename
       return { files, openFiles, pinnedFiles, proposals, activeFilename }
     })
-    const res = await fetch(`/api/courses/${encodeURIComponent(filename)}`, { method: 'DELETE' })
+    const res = await fetch(`/api/courses/${encodePath(filename)}`, { method: 'DELETE' })
     if (!res.ok) {
       set({
         files: snapshot.files,
@@ -290,7 +305,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     set((state) => ({
       folders: [...state.folders, folder].sort((a, b) => a.path.localeCompare(b.path)),
       undoStack: [...state.undoStack, async () => {
-        const r = await fetch(`/api/folders/${encodeURIComponent(path)}`, { method: 'DELETE' })
+        const r = await fetch(`/api/folders/${encodePath(path)}`, { method: 'DELETE' })
         if (r.ok) set((s) => ({ folders: s.folders.filter((f) => f.path !== path && !f.path.startsWith(path + '/')) }))
       }],
     }))
@@ -319,7 +334,7 @@ export const useCourseStore = create<CourseState>((set, get) => ({
         proposals,
       }
     })
-    const res = await fetch(`/api/folders/${encodeURIComponent(path)}`, { method: 'DELETE' })
+    const res = await fetch(`/api/folders/${encodePath(path)}`, { method: 'DELETE' })
     if (!res.ok) {
       set({
         files: snapshot.files,
@@ -357,13 +372,10 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     const updatedFiles: CourseFile[] = await res.json()
     const prefix = oldPath + '/'
     set((state) => {
-      const proposals = { ...state.proposals }
-      for (const f of updatedFiles) {
-        const oldName = oldPath + '/' + f.filename.slice(newPath.length + 1)
-        if (proposals[oldName]) {
-          proposals[f.filename] = { ...proposals[oldName], filename: f.filename }
-          delete proposals[oldName]
-        }
+      const proposals: Record<string, Proposal> = {}
+      for (const [k, prop] of Object.entries(state.proposals)) {
+        const next = k.startsWith(prefix) ? newPath + '/' + k.slice(prefix.length) : k
+        proposals[next] = next === k ? prop : { ...prop, filename: next }
       }
       return {
         folders: state.folders.map((f) =>

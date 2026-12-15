@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useCourseStore } from '../store/courseStore'
 import { useContextMenuClose } from '../hooks/useContextMenuClose'
 import { useThemeStore } from '../store/themeStore'
@@ -245,7 +245,10 @@ export function Sidebar() {
     if (creating) setTimeout(() => createInputRef.current?.focus(), 30)
   }, [creating])
 
-  const tree = buildTree(files.map((f) => f.filename), folders.map((f) => f.path))
+  const tree = buildTree(
+    Array.from(new Set([...files.map((f) => f.filename), ...Object.keys(proposals)])),
+    folders.map((f) => f.path),
+  )
 
   const toggleFolder = (path: string) =>
     setCollapsedFolders((prev) => {

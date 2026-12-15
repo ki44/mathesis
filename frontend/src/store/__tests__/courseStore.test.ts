@@ -45,7 +45,7 @@ describe('createFile', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock.mock.calls[1][0]).toBe('/api/courses/notes.md')
     expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe('DELETE')
@@ -85,7 +85,7 @@ describe('deleteFile', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     expect(fetchMock).toHaveBeenCalledTimes(2)
     const [undoUrl, undoInit] = fetchMock.mock.calls[1] as [string, RequestInit]
     expect(undoUrl).toBe('/api/courses')
@@ -114,7 +114,7 @@ describe('renameFile', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     const undoBody = JSON.parse((fetchMock.mock.calls[1][1] as RequestInit).body as string)
     expect(undoBody).toEqual({ old_filename: 'new.md', new_filename: 'old.md' })
   })
@@ -139,7 +139,7 @@ describe('createFolder', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     expect(fetchMock.mock.calls[1][0]).toBe('/api/folders/docs')
     expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe('DELETE')
   })
@@ -171,7 +171,7 @@ describe('deleteFolder', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     // Calls: DELETE a, POST a, POST a/sub, POST file — 4 total
     expect(fetchMock).toHaveBeenCalledTimes(4)
     const undoFolderBodies = [fetchMock.mock.calls[2][1] as RequestInit]
@@ -204,7 +204,7 @@ describe('renameFolder', () => {
 
     await useCourseStore.getState().undoLast()
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     const undoBody = JSON.parse((fetchMock.mock.calls[1][1] as RequestInit).body as string)
     expect(undoBody).toEqual({ old_path: 'b', new_path: 'a' })
   })
@@ -230,7 +230,7 @@ describe('pasteItem', () => {
     // targetFolder=null means root level (same parent as 'myFolder')
     await useCourseStore.getState().pasteItem(null)
 
-    const fetchMock = vi.mocked(global.fetch)
+    const fetchMock = vi.mocked(globalThis.fetch)
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
     expect(body.path).toBe('myFolder copy')
   })

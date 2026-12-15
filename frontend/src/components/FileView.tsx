@@ -141,14 +141,14 @@ function InlineCalloutContainer({ title, calloutType, permanent, inner, side, op
   )
 }
 
-function computeMergedContent(
+export function computeMergedContent(
   decs: HunkDecision[],
   hunks: ILineChange[],
   originalContent: string,
   modifiedContent: string,
 ): string {
-  const originalLines = originalContent.split('\n')
-  const modifiedLines = modifiedContent.split('\n')
+  const originalLines = originalContent === '' ? [] : originalContent.split('\n')
+  const modifiedLines = modifiedContent === '' ? [] : modifiedContent.split('\n')
 
   const acceptedHunks = hunks
     .filter((_, i) => decs[i]?.accepted === true)
@@ -162,7 +162,7 @@ function computeMergedContent(
     const modEnd = hunk.modifiedEndLineNumber
     const replacement = modEnd === 0 ? [] : modifiedLines.slice(modStart, modEnd)
     if (origEnd === 0) {
-      result.splice(origStart + 1, 0, ...replacement)
+      result.splice(Math.min(origStart + 1, result.length), 0, ...replacement)
     } else {
       result.splice(origStart, origEnd - origStart, ...replacement)
     }
@@ -173,11 +173,11 @@ function computeMergedContent(
 // ─── Live preview pane ────────────────────────────────────────────────────────
 
 /** Walk up the DOM from `node` to find the nearest ancestor with data-source-line, stopping at `root`. */
-function findSourceLine(node: Node | null, root: Node): number | null {
+function findSourceLine(node: Node | null, root: Node, attr: 'data-source-line' | 'data-source-line-end' = 'data-source-line'): number | null {
   let cur: Node | null = node instanceof Text ? node.parentElement : node
   while (cur && cur !== root) {
     if (cur instanceof Element) {
-      const v = cur.getAttribute('data-source-line')
+      const v = cur.getAttribute(attr)
       if (v !== null && v !== '') return Number(v)
     }
     cur = cur.parentElement
@@ -239,8 +239,10 @@ function LiveMarkdownPreview({
     if (!root.contains(range.commonAncestorContainer)) return
 
     const lines = content.split('\n')
-    const startLine = findSourceLine(range.startContainer, root)
-    const endLine = findSourceLine(range.endContainer, root)
+    const startLine = findSourceLine(range.startContainer, root, 'data-source-line')
+    const endLine =
+      findSourceLine(range.endContainer, root, 'data-source-line-end') ??
+      findSourceLine(range.endContainer, root, 'data-source-line')
 
     // Fall back to full content if we can't resolve lines
     const from = startLine !== null ? startLine - 1 : 0
@@ -294,6 +296,12 @@ function PlainEditor() {
     currentValueRef.current = content
     savedContentRef.current = content
     setLiveContent(content)
+    return () => {
+      clearTimeout(debounceTimerRef.current ?? undefined)
+      if (activeFilename && currentValueRef.current !== savedContentRef.current) {
+        void saveFile(activeFilename, currentValueRef.current).catch(() => {})
+      }
+    }
   }, [activeFilename, revision]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveRef = useRef<() => Promise<void>>(async () => {})
@@ -455,6 +463,7 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
   const { theme } = useThemeStore()
 
   const activeFile = files.find((f) => f.filename === activeFilename)
+  const originalContent = activeFile?.content ?? ''
   const proposal = activeFilename ? proposals[activeFilename] : undefined
 
   // Reset hunk state and live content when proposal changes
@@ -575,8 +584,8 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
   }
 
   async function handleApply(decs: HunkDecision[]) {
-    if (!activeFile) return
-    await applyContent(computeMergedContent(decs, hunks, activeFile.content, modifiedContent))
+    if (!proposal) return
+    await applyContent(computeMergedContent(decs, hunks, originalContent, modifiedContent))
   }
 
   async function handleAcceptAll() {
@@ -635,7 +644,7 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
     )
   }
 
-  if (!activeFile || !proposal) return null
+  if (!proposal) return null
 
   const allDecided = decisions.length > 0 && decisions.every((d) => d.accepted !== null)
 
@@ -683,7 +692,7 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
             height="100%"
             language="markdown"
             theme={theme === 'dark' ? 'vs-dark' : 'vs'}
-            original={activeFile.content}
+            original={originalContent}
             modified={proposal.proposed_content}
             onMount={handleMount}
             options={{
@@ -699,7 +708,7 @@ function DiffReview({ isPreview, setIsPreview }: { isPreview: boolean; setIsPrev
         {/* Preview panels overlay — z-index:101 sits above Monaco's view zone buttons (z-index:100) */}
         {isPreview && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 101, display: 'flex', overflow: 'hidden', background: 'var(--bg-1)' }}>
-            {renderPane(activeFile.content, 'original', leftScrollRef, rightScrollRef)}
+            {renderPane(originalContent, 'original', leftScrollRef, rightScrollRef)}
             <div style={{ width: 1, background: 'var(--border)', flexShrink: 0 }} />
             {renderPane(modifiedContent, 'modified', rightScrollRef, leftScrollRef)}
           </div>
@@ -717,7 +726,7 @@ export function FileView() {
   const files = useCourseStore((s) => s.files)
   const [isPreview, setIsPreview] = useState(false)
   const hasProposal = activeFilename ? !!proposals[activeFilename] : false
-  const hasFile = files.some((f) => f.filename === activeFilename)
+  const hasFile = files.some((f) => f.filename === activeFilename) || hasProposal
 
   useEffect(() => { if (hasProposal) setIsPreview(false) }, [hasProposal])
 

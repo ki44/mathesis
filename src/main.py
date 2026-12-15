@@ -244,7 +244,7 @@ async def create_course(body: CreateFileRequest, db: aiosqlite.Connection = Depe
     cursor2 = await db.execute(
         "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (body.filename,)
     )
-    return CourseFile.model_validate(dict(await cursor2.fetchone()))
+    return CourseFile.model_validate(dict(await cursor2.fetchone()))  # type: ignore[arg-type]
 
 
 @app.get("/api/courses/{filename:path}", response_model=CourseFile)
@@ -346,7 +346,7 @@ async def rename_file(body: RenameFileRequest, db: aiosqlite.Connection = Depend
     cursor3 = await db.execute(
         "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (body.new_filename,)
     )
-    return CourseFile.model_validate(dict(await cursor3.fetchone()))
+    return CourseFile.model_validate(dict(await cursor3.fetchone()))  # type: ignore[arg-type]
 
 
 @app.post("/api/file-ops/copy", response_model=CourseFile)
@@ -366,7 +366,7 @@ async def copy_file(body: CopyFileRequest, db: aiosqlite.Connection = Depends(ge
     await db.execute("INSERT INTO course_files (filename, content) VALUES (?, ?)", (new_name, row["content"]))
     await db.commit()
     cursor2 = await db.execute("SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (new_name,))
-    return CourseFile.model_validate(dict(await cursor2.fetchone()))
+    return CourseFile.model_validate(dict(await cursor2.fetchone()))  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +389,7 @@ async def create_folder(body: FolderCreate, db: aiosqlite.Connection = Depends(g
     except aiosqlite.IntegrityError:
         raise HTTPException(status_code=409, detail="Folder already exists")
     cursor = await db.execute("SELECT path, created_at FROM folders WHERE path = ?", (body.path,))
-    return FolderEntry.model_validate(dict(await cursor.fetchone()))
+    return FolderEntry.model_validate(dict(await cursor.fetchone()))  # type: ignore[arg-type]
 
 
 @app.delete("/api/folders/{path:path}", status_code=204)
@@ -439,7 +439,7 @@ async def rename_folder(body: FolderRenameRequest, db: aiosqlite.Connection = De
         cur3 = await db.execute(
             "SELECT filename, content, updated_at FROM course_files WHERE filename = ?", (new_fname,)
         )
-        updated_files.append(CourseFile.model_validate(dict(await cur3.fetchone())))
+        updated_files.append(CourseFile.model_validate(dict(await cur3.fetchone())))  # type: ignore[arg-type]
     # Also rename sub-folders (use prefix-aware substr to avoid corrupting paths containing the old name)
     await db.execute(
         "UPDATE folders SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR path LIKE ?",

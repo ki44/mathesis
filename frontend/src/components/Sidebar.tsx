@@ -32,6 +32,7 @@ interface TreeState {
   dragOverPath: string | null
   creating: Creating
   createValue: string
+  createError: string | null
 }
 
 interface TreeHandlers {
@@ -51,6 +52,7 @@ interface TreeHandlers {
   createInputRef: React.RefObject<HTMLInputElement | null>
   commitCreate: () => void
   cancelCreate: () => void
+  setCreateError: (e: string | null) => void
 }
 
 // ─── Tree builder ─────────────────────────────────────────────────────────────
@@ -228,6 +230,7 @@ export function Sidebar() {
   const [dragOverPath, setDragOverPath] = useState<string | null>(null)
   const [creating, setCreating] = useState<Creating>(null)
   const [createValue, setCreateValue] = useState('')
+  const [createError, setCreateError] = useState<string | null>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
   const [pendingDelete, setPendingDelete] = useState<TreeNode | null>(null)
 
@@ -290,6 +293,7 @@ export function Sidebar() {
     if (parentPath) setCollapsedFolders((prev) => { const next = new Set(prev); next.delete(parentPath); return next })
     setCreating({ parentPath, kind })
     setCreateValue('')
+    setCreateError(null)
   }
 
   const commitCreate = async () => {
@@ -298,11 +302,14 @@ export function Sidebar() {
     try {
       if (creating.kind === 'folder') await createFolder(path)
       else await createFile(path)
-    } catch (err) { console.error(err) }
-    setCreating(null)
+      setCreating(null)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setCreateError(msg.includes('409') || msg.toLowerCase().includes('already exists') ? 'This name already exists.' : msg)
+    }
   }
 
-  const cancelCreate = () => setCreating(null)
+  const cancelCreate = () => { setCreating(null); setCreateError(null) }
 
   const handleDuplicate = (node: TreeNode) => {
     setCtxMenu(null)
@@ -400,7 +407,7 @@ export function Sidebar() {
     renamingPath, renameValue,
     proposals, clipboard,
     dragPath, dragOverPath,
-    creating, createValue,
+    creating, createValue, createError,
   }
 
   const handlers: TreeHandlers = {
@@ -410,7 +417,7 @@ export function Sidebar() {
     setActiveFilename,
     setRenameValue, renameInputRef, commitRename, setRenamingPath,
     handleDragStart, handleDragOver, handleDrop, handleDragEnd,
-    setCreateValue, createInputRef, commitCreate, cancelCreate,
+    setCreateValue, createInputRef, commitCreate, cancelCreate, setCreateError,
   }
 
   return (
@@ -492,25 +499,28 @@ export function Sidebar() {
 // ─── CreateRow ────────────────────────────────────────────────────────────────
 
 function CreateRow({ depth, state, handlers }: { depth: number; state: TreeState; handlers: TreeHandlers }) {
-  const { creating, createValue } = state
-  const { setCreateValue, createInputRef, commitCreate, cancelCreate } = handlers
+  const { creating, createValue, createError } = state
+  const { setCreateValue, setCreateError, createInputRef, commitCreate, cancelCreate } = handlers
   if (!creating) return null
   const indent = depth * 8 + 4 + 16 + 3  // base + arrow/icon col + gap
   return (
-    <div style={{ display: 'flex', alignItems: 'center', paddingLeft: indent, paddingRight: 10, height: 26 }}>
-      <input
-        ref={createInputRef}
-        value={createValue}
-        onChange={(e) => setCreateValue(e.target.value)}
-        onBlur={commitCreate}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') commitCreate()
-          if (e.key === 'Escape') cancelCreate()
-          e.stopPropagation()
-        }}
-        placeholder={creating.kind === 'folder' ? 'folder name…' : 'filename.md'}
-        style={{ background: 'var(--bg-1)', border: '1px solid #0e639c', color: 'var(--text-bright)', fontSize: 12, padding: '1px 6px', flex: 1, minWidth: 0, outline: 'none', borderRadius: 3 }}
-      />
+    <div style={{ paddingLeft: indent, paddingRight: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', height: 26 }}>
+        <input
+          ref={createInputRef}
+          value={createValue}
+          onChange={(e) => { setCreateValue(e.target.value); setCreateError(null) }}
+          onBlur={commitCreate}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitCreate()
+            if (e.key === 'Escape') cancelCreate()
+            e.stopPropagation()
+          }}
+          placeholder={creating.kind === 'folder' ? 'folder name…' : 'filename.md'}
+          style={{ background: 'var(--bg-1)', border: `1px solid ${createError ? '#f14c4c' : '#0e639c'}`, color: 'var(--text-bright)', fontSize: 12, padding: '1px 6px', flex: 1, minWidth: 0, outline: 'none', borderRadius: 3 }}
+        />
+      </div>
+      {createError && <div style={{ fontSize: 11, color: '#f14c4c', paddingTop: 2, paddingBottom: 2 }}>{createError}</div>}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 from agent_tools.tools_utils import tool
 
 from .db import get_db
-from .schemas import ProposeCourseUpdateParams, ReadCourseParams
+from .schemas import Edit, ProposeCourseUpdateParams, ReadCourseParams
 
 
 @tool(
@@ -27,15 +27,31 @@ async def read_course(filename: str) -> str:
         return row["content"]
 
 
+def _apply_edits(content: str, edits: list[Edit]) -> str:
+    for edit in edits:
+        if edit.old_str == "":
+            content = edit.new_str
+        else:
+            count = content.count(edit.old_str)
+            if count == 0:
+                raise ValueError(f"old_str not found in '{content[:60]}...'")
+            if count > 1:
+                raise ValueError(f"old_str appears {count} times — must be unique. Add more context.")
+            content = content.replace(edit.old_str, edit.new_str, 1)
+    return content
+
+
 @tool(
     description=(
-        "Propose an updated version of a course file. "
-        "The user will review the diff and choose which changes to accept. "
-        "Use this whenever you want to create or modify a course."
+        "Propose targeted edits to a course file as a list of search-and-replace operations. "
+        "Each edit specifies old_str (exact text to find, must be unique in the file) and new_str (replacement). "
+        "Use old_str='' to replace the entire file (required for new files). "
+        "Always call read_course first to get the current content before proposing edits. "
+        "The user will review the diff and choose which changes to accept."
     ),
     parameters=ProposeCourseUpdateParams,
 )
-async def propose_course_update(filename: str, content: str, description: str) -> str:
+async def propose_course_update(filename: str, edits: list[Edit], description: str) -> str:
     async with get_db() as db:
         # Ensure the course file entry exists (with empty content if new)
         await db.execute(
@@ -46,6 +62,15 @@ async def propose_course_update(filename: str, content: str, description: str) -
             """,
             (filename,),
         )
+        cursor = await db.execute("SELECT content FROM course_files WHERE filename = ?", (filename,))
+        row = await cursor.fetchone()
+        current_content = row["content"] if row else ""
+
+        try:
+            proposed_content = _apply_edits(current_content, edits)
+        except ValueError as e:
+            return f"Error applying edits: {e}"
+
         # Upsert the proposal
         await db.execute(
             """
@@ -56,7 +81,7 @@ async def propose_course_update(filename: str, content: str, description: str) -
                 description      = excluded.description,
                 created_at       = datetime('now')
             """,
-            (filename, content, description),
+            (filename, proposed_content, description),
         )
         await db.commit()
     return f"Proposal stored for '{filename}'. The user will review the diff."

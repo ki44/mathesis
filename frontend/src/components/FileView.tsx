@@ -172,6 +172,19 @@ function computeMergedContent(
 
 // ─── Live preview pane ────────────────────────────────────────────────────────
 
+/** Walk up the DOM from `node` to find the nearest ancestor with data-source-line, stopping at `root`. */
+function findSourceLine(node: Node | null, root: Node): number | null {
+  let cur: Node | null = node instanceof Text ? node.parentElement : node
+  while (cur && cur !== root) {
+    if (cur instanceof Element) {
+      const v = cur.getAttribute('data-source-line')
+      if (v !== null && v !== '') return Number(v)
+    }
+    cur = cur.parentElement
+  }
+  return null
+}
+
 function LiveMarkdownPreview({
   content,
   cursorLine,
@@ -204,10 +217,47 @@ function LiveMarkdownPreview({
     return () => cancelAnimationFrame(raf)
   }, [cursorLine, content])
 
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+      e.preventDefault()
+      const root = contentRef.current
+      if (!root) return
+      const range = document.createRange()
+      range.selectNodeContents(root)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    }
+  }
+
+  function handleCopy(e: React.ClipboardEvent) {
+    const sel = window.getSelection()
+    const root = contentRef.current
+    if (!sel || sel.isCollapsed || !root) return
+    const range = sel.getRangeAt(0)
+    // Bail if selection is entirely outside our preview
+    if (!root.contains(range.commonAncestorContainer)) return
+
+    const lines = content.split('\n')
+    const startLine = findSourceLine(range.startContainer, root)
+    const endLine = findSourceLine(range.endContainer, root)
+
+    // Fall back to full content if we can't resolve lines
+    const from = startLine !== null ? startLine - 1 : 0
+    const to = endLine !== null ? endLine : lines.length
+
+    const markdownText = lines.slice(from, to).join('\n')
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', markdownText)
+  }
+
   return (
     <div
       ref={scrollRef as React.RefObject<HTMLDivElement>}
-      style={{ flex: 1, overflowY: 'auto', borderLeft: showBorder ? '1px solid var(--border)' : 'none', minWidth: 0 }}
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onCopy={handleCopy}
+      style={{ flex: 1, overflowY: 'auto', borderLeft: showBorder ? '1px solid var(--border)' : 'none', minWidth: 0, outline: 'none' }}
     >
       <div ref={contentRef}>
         <MarkdownRenderer content={content} />

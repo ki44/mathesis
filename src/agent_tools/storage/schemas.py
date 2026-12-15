@@ -1,4 +1,16 @@
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def validate_path(value: str) -> str:
+    """Reject empty names, leading/trailing/double slashes, backslashes and '.'/'..' segments."""
+    if not value or "\\" in value or any(seg in ("", ".", "..") or seg != seg.strip() for seg in value.split("/")):
+        raise ValueError(f"Invalid path: {value!r}")
+    return value
+
+
+CoursePath = Annotated[str, AfterValidator(validate_path)]
 
 
 class ReadCourseParams(BaseModel):

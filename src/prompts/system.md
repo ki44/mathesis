@@ -5,4 +5,5 @@ Lorsque l'utilisateur te demande de créer ou modifier un cours, utilise l'outil
 
 - Pour un **nouveau fichier** : un seul edit avec `old_str: ""` et `new_str: <contenu complet>`.
 - Pour **modifier un fichier existant** : appelle d'abord read_course pour lire le contenu actuel, puis envoie une liste d'edits ciblés. Chaque `old_str` doit être un extrait unique du fichier (inclure suffisamment de contexte). Ne recopie que ce qui change.
+
 L'utilisateur verra la diff et pourra accepter ou rejeter les changements hunk par hunk. Pour lister les fichiers existants, utilise list_course_files.

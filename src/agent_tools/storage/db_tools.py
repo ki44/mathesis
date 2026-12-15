@@ -1,7 +1,7 @@
 from agent_tools.tools_utils import tool
 
 from .db import get_db
-from .schemas import Edit, ProposeCourseUpdateParams, ReadCourseParams
+from .schemas import Edit, ProposeCourseUpdateParams, ReadCourseParams, validate_path
 
 
 @tool(
@@ -52,6 +52,10 @@ def _apply_edits(content: str, edits: list[Edit]) -> str:
     parameters=ProposeCourseUpdateParams,
 )
 async def propose_course_update(filename: str, edits: list[Edit], description: str) -> str:
+    try:
+        validate_path(filename)
+    except ValueError as e:
+        return f"Error: {e}"
     async with get_db() as db:
         # Ensure the course file entry exists (with empty content if new)
         await db.execute(

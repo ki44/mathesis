@@ -396,9 +396,12 @@ async def create_folder(body: FolderCreate, db: aiosqlite.Connection = Depends(g
 async def delete_folder(path: str, db: aiosqlite.Connection = Depends(get_db_session)):
     await _fetchone_or_404(db, "SELECT 1 FROM folders WHERE path = ?", (path,), "Folder not found")
     prefix = path + "/"
-    await db.execute("DELETE FROM proposals WHERE filename LIKE ?", (prefix + "%",))
-    await db.execute("DELETE FROM course_files WHERE filename LIKE ?", (prefix + "%",))
-    await db.execute("DELETE FROM folders WHERE path = ? OR path LIKE ?", (path, prefix + "%"))
+    await db.execute("DELETE FROM proposals WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix))
+    await db.execute("DELETE FROM course_files WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix))
+    await db.execute(
+        "DELETE FROM folders WHERE path = ? OR substr(path, 1, ?) = ?",
+        (path, len(prefix), prefix),
+    )
     await db.commit()
 
 
@@ -411,12 +414,14 @@ async def rename_folder(body: FolderRenameRequest, db: aiosqlite.Connection = De
     if await collision_folder.fetchone():
         raise HTTPException(status_code=409, detail="A folder already exists at the destination")
     prefix = body.old_path + "/"
-    sub_cursor = await db.execute("SELECT path FROM folders WHERE path LIKE ?", (prefix + "%",))
+    sub_cursor = await db.execute("SELECT path FROM folders WHERE substr(path, 1, ?) = ?", (len(prefix), prefix))
     for sub_row in await sub_cursor.fetchall():
         new_sub_path = body.new_path + "/" + sub_row["path"][len(prefix) :]
         if await (await db.execute("SELECT 1 FROM folders WHERE path = ?", (new_sub_path,))).fetchone():
             raise HTTPException(status_code=409, detail=f"A folder already exists at '{new_sub_path}'")
-    cursor = await db.execute("SELECT filename, content FROM course_files WHERE filename LIKE ?", (prefix + "%",))
+    cursor = await db.execute(
+        "SELECT filename, content FROM course_files WHERE substr(filename, 1, ?) = ?", (len(prefix), prefix)
+    )
     affected = await cursor.fetchall()
     updated_files: list[CourseFile] = []
     for file_row in affected:
@@ -442,8 +447,8 @@ async def rename_folder(body: FolderRenameRequest, db: aiosqlite.Connection = De
         updated_files.append(CourseFile.model_validate(dict(await cur3.fetchone())))  # type: ignore[arg-type]
     # Also rename sub-folders (use prefix-aware substr to avoid corrupting paths containing the old name)
     await db.execute(
-        "UPDATE folders SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR path LIKE ?",
-        (body.new_path, body.old_path, body.old_path, prefix + "%"),
+        "UPDATE folders SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR substr(path, 1, ?) = ?",
+        (body.new_path, body.old_path, body.old_path, len(prefix), prefix),
     )
     await db.commit()
     return updated_files

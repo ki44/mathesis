@@ -58,11 +58,7 @@ npm install
 
 ## Configuration
 
-Create a `.env` file inside the `src/` directory:
-
-```bash
-cp src/.env.example src/.env   # if the example exists, otherwise create it manually
-```
+Create a `.env` file inside the `src/` directory (there is no `.env.example`):
 
 **`src/.env`**
 
@@ -111,6 +107,16 @@ The app will be available at `http://localhost:5173`.
 4. The agent reads the relevant files, then proposes changes.
 5. A diff view opens for each modified file. Review each hunk and **Accept** or **Reject** it.
 6. Once all hunks are decided, the accepted changes are applied to the course file.
+
+---
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest            # backend (from the repo root)
+cd frontend && npm test     # frontend
+```
 
 ---
 
